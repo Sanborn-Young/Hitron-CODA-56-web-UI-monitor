@@ -161,6 +161,7 @@ iptables -t nat -A PREROUTING -d 192.168.1.1 -p tcp --dport 8443 -j DNAT --to-de
 iptables -t nat -A POSTROUTING -d 192.168.100.1 -p tcp --dport 443 -j SNAT --to-source 192.168.100.2
 iptables -A FORWARD -d 192.168.100.1 -p tcp --dport 443 -j ACCEPT
 iptables -A FORWARD -s 192.168.100.1 -p tcp --sport 443 -j ACCEPT
+cru a modem-proxy "*/5 * * * * /jffs/scripts/modem-proxy-check.sh"
 EOF
 chmod +x /jffs/scripts/init-start
 ```
@@ -168,7 +169,62 @@ chmod +x /jffs/scripts/init-start
 For OpenWrt, add the rules to `/etc/firewall.user` or use UCI commands. For DD-WRT, use the Administration → Commands → Startup Script field.
 
 
-### Step 9: Verify After a Router Reboot
+### Step 9: Set Up iptables Watchdog (Critical)
+
+Merlin firmware periodically restarts its firewall service, which flushes all custom iptables rules. The `init-start` and `firewall-start` hooks do not reliably re-apply them. The solution is a cron-based watchdog that checks every 5 minutes and re-applies rules if missing.
+
+Create the watchdog script:
+
+```bash
+cat > /jffs/scripts/modem-proxy-check.sh << 'EOF'
+#!/bin/sh
+# Check if DNAT rule for modem proxy exists; re-apply all rules if missing
+if ! iptables -t nat -C PREROUTING -d 192.168.1.1 -p tcp --dport 8443 -j DNAT --to-destination 192.168.100.1:443 2>/dev/null; then
+    logger "modem-proxy: DNAT rule missing, re-applying"
+    ifconfig eth0:1 192.168.100.2 netmask 255.255.255.0
+    iptables -I OUTPUT -d 192.168.100.1 -p tcp --dport 443 -j ACCEPT
+    iptables -I INPUT -s 192.168.100.1 -p tcp --sport 443 -j ACCEPT
+    iptables -t nat -A PREROUTING -d 192.168.1.1 -p tcp --dport 8443 -j DNAT --to-destination 192.168.100.1:443
+    iptables -t nat -A POSTROUTING -d 192.168.100.1 -p tcp --dport 443 -j SNAT --to-source 192.168.100.2
+    iptables -A FORWARD -d 192.168.100.1 -p tcp --dport 443 -j ACCEPT
+    iptables -A FORWARD -s 192.168.100.1 -p tcp --sport 443 -j ACCEPT
+fi
+EOF
+chmod +x /jffs/scripts/modem-proxy-check.sh
+```
+
+Register the cron job (this runs immediately; `init-start` re-registers it on reboot):
+
+```bash
+cru a modem-proxy "*/5 * * * * /jffs/scripts/modem-proxy-check.sh"
+```
+
+Also create copies at the other Merlin hook points for belt-and-suspenders:
+
+```bash
+cp /jffs/scripts/firewall-start /jffs/scripts/nat-start 2>/dev/null
+cat > /jffs/scripts/firewall-start << 'EOF'
+#!/bin/sh
+ifconfig eth0:1 192.168.100.2 netmask 255.255.255.0
+iptables -I OUTPUT -d 192.168.100.1 -p tcp --dport 443 -j ACCEPT
+iptables -I INPUT -s 192.168.100.1 -p tcp --sport 443 -j ACCEPT
+iptables -t nat -A PREROUTING -d 192.168.1.1 -p tcp --dport 8443 -j DNAT --to-destination 192.168.100.1:443
+iptables -t nat -A POSTROUTING -d 192.168.100.1 -p tcp --dport 443 -j SNAT --to-source 192.168.100.2
+iptables -A FORWARD -d 192.168.100.1 -p tcp --dport 443 -j ACCEPT
+iptables -A FORWARD -s 192.168.100.1 -p tcp --sport 443 -j ACCEPT
+EOF
+chmod +x /jffs/scripts/firewall-start
+cp /jffs/scripts/firewall-start /jffs/scripts/nat-start
+chmod +x /jffs/scripts/nat-start
+```
+
+This gives three layers of protection:
+1. **`init-start`** — applies rules on router boot + registers the cron job
+2. **`firewall-start` / `nat-start`** — attempts to apply rules on firewall service restart (unreliable on some Merlin versions)
+3. **`modem-proxy-check.sh` via cron** — checks every 5 minutes, re-applies only if missing (the reliable backstop)
+
+
+### Step 10: Verify After a Router Reboot
 
 After rebooting the router, SSH back in and run:
 
@@ -176,8 +232,11 @@ After rebooting the router, SSH back in and run:
 ifconfig eth0:1                                    # Should show 192.168.100.2
 iptables -t nat -L PREROUTING -n --line-numbers    # Should show DNAT rule for 8443
 iptables -t nat -L POSTROUTING -n --line-numbers   # Should show SNAT rule
+cru l                                              # Should show modem-proxy cron entry
 curl -k -s -o /dev/null -w "%{http_code}" https://192.168.100.1/data/getSysInfo.asp  # Should return 200
 ```
+
+If the DNAT rule is missing immediately after reboot but `cru l` shows the cron job, just wait 5 minutes — the watchdog will restore it automatically.
 
 
 ## Modem API Reference
@@ -431,11 +490,29 @@ curl -k -s -o /dev/null -w "%{http_code}" https://192.168.100.1/data/getSysInfo.
 - Distinguish between "modem down" (all core endpoints fail) and "non-critical endpoint failure" — only backoff for modem-down scenarios
 
 
-### iptables Rules Disappear After Router Reboot
+### iptables Rules Disappear (Merlin Firewall Flush)
 
-**Symptom**: Modem was accessible via `router:8443` but stopped working after router reboot.
+**Symptom**: Modem was accessible via `router:8443` but stopped working. The router can still curl the modem directly at `192.168.100.1`, but LAN/container traffic through port 8443 fails.
 
-**Fix**: Ensure `/jffs/scripts/init-start` exists, is executable (`chmod +x`), and contains all the rules (see Step 8 above). For Merlin firmware, also consider adding iptables rules to `/jffs/scripts/firewall-start`.
+**Cause**: Merlin firmware periodically restarts its firewall service, which flushes all custom iptables rules. The `firewall-start` and `nat-start` hooks do not reliably re-trigger on all Merlin versions (confirmed on 386.14.2). The `init-start` script only runs on boot — not on firewall restarts.
+
+**Fix**: The cron-based watchdog (Step 9) is the reliable solution. Verify it's running:
+
+```bash
+cru l    # Should show: */5 * * * * /jffs/scripts/modem-proxy-check.sh #modem-proxy#
+```
+
+If missing, re-register it:
+
+```bash
+cru a modem-proxy "*/5 * * * * /jffs/scripts/modem-proxy-check.sh"
+```
+
+For immediate recovery, run the script manually:
+
+```bash
+sh /jffs/scripts/modem-proxy-check.sh
+```
 
 
 ### TLS/SSL Errors
@@ -445,6 +522,33 @@ curl -k -s -o /dev/null -w "%{http_code}" https://192.168.100.1/data/getSysInfo.
 **Root cause**: The modem's TLS implementation is old/weak. Application-layer proxies break the handshake. Raw iptables NAT operates at the network layer and doesn't interfere.
 
 **Fix**: Use the router iptables DNAT/SNAT approach. Do not use application-layer proxies or Windows port forwarding.
+
+Note: PowerShell 5.1's `Invoke-WebRequest` may also fail with TLS errors when talking to the modem through the proxy. This does not affect Python `requests` in Docker — test from the container, not from PowerShell.
+
+
+## Nightly Modem Reboot (Recommended)
+
+The Hitron CODA's web server degrades over time and eventually locks up, requiring a physical power cycle. A scheduled nightly reboot prevents this.
+
+### Recommended: Smart Plug (Most Reliable)
+
+Use a WiFi smart plug (TP-Link Kasa, Wemo, etc.) with a scheduled power cycle:
+- **Off** at 3:00 AM
+- **On** at 3:01 AM
+
+This costs ~$10–15 and works even when the modem's web server is completely unresponsive — which is exactly the failure mode you're protecting against. A software reboot depends on the modem's web server being functional, which is the thing that fails.
+
+The monitoring dashboard will show the reboot as a brief gap in data collection, then resume automatically when the modem comes back online (3–5 minutes). The iptables watchdog cron ensures the proxy rules are re-applied if the router's firewall service restarts during this time.
+
+### Alternative: Software Reboot via Authenticated API
+
+The modem GUI has a reboot function that requires authenticated session access (login with `cusadmin` + password, manage session cookies). This could be automated with a scheduled `requests.post()` from the container, but:
+
+- Requires implementing authentication (login flow, CSRF tokens, cookie management)
+- Fails when the modem's web server is locked up — which is the primary failure mode
+- Adds complexity and another source of HTTP requests to a fragile device
+
+The smart plug is the better solution for this use case.
 
 
 ## Modem Details
