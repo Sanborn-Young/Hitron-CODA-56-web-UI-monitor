@@ -13,7 +13,7 @@ This replaces a failed attempt to use the `csmarshall/netdata-plugin-hitron-coda
 ```
 [Docker Host PC]                    [Asus RT-AC88U Router]              [Hitron CODA Modem]
  192.168.1.x (WiFi/LAN)             LAN: 192.168.1.1                   192.168.100.1:443
- Docker: 172.19.0.x                  WAN: 76.132.60.x                   (HTTPS only)
+ Docker: 172.19.0.x                  WAN: <public-ip>                    (HTTPS only)
                                      Virtual: 192.168.100.2 (eth0:1)
 
  Container → 192.168.1.1:8443 ──DNAT──→ 192.168.100.1:443
@@ -34,7 +34,7 @@ All endpoints are at `https://192.168.1.1:8443/data/<endpoint>` from the contain
 | Endpoint | Returns |
 |----------|---------|
 | `getSysInfo.asp` | System info: `hwVersion`, `swVersion`, `rfMac`, `systemUptime` |
-| `usinfo.asp` | DOCSIS 3.0 SC-QAM upstream: 2 ATDMA channels with frequency, power, modulation |
+| `usinfo.asp` | DOCSIS 3.0 SC-QAM upstream: ATDMA channels with frequency, power, modulation (channel count is ISP-provisioned; was 2, increased to 4 after Xfinity tech visit 2026-04) |
 | `dsinfo.asp` | DOCSIS 3.0 SC-QAM downstream: 32 channels with power, SNR, FEC counters (`correcteds`, `uncorrect`, `dsoctets`) |
 | `usofdminfo.asp` | DOCSIS 3.1 OFDMA upstream: 1 active channel (OPERATE) + 1 disabled, with power, bandwidth, attenuation. **Fields have leading whitespace.** |
 | `dsofdminfo.asp` | DOCSIS 3.1 OFDM downstream: 2 channels with power, SNR, lock status, FEC counters. **`Subcarr0freqFreq` has leading spaces.** |
@@ -198,3 +198,5 @@ While T3/T4 timeout events aren't directly available, the FEC error counters on 
 6. **The `python:3.11-slim` image has no `curl`.** Healthcheck must use Python's `urllib.request` instead.
 
 7. **Dead endpoints should be removed, not left in.** `getRouterStatus` and `getNetworkType` are vestiges of gateway mode that will never be implemented on this firmware. They waste 4 seconds per poll cycle and produce confusing log noise.
+
+8. **ISP tech visits can silently break the DNAT/SNAT proxy.** The `eth0:1` virtual interface may survive a firewall flush, but the iptables rules will not. This produces "Connection refused" errors from the poller even though the modem is reachable directly from the router. The cron-based watchdog (`modem-proxy-check.sh`) is the reliable backstop; `firewall-start` and `nat-start` hooks are belt-and-suspenders but unreliable on some Merlin versions. After any ISP visit, verify with `iptables -t nat -L PREROUTING -n` from the router.

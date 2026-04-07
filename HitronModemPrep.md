@@ -291,7 +291,7 @@ Returns a JSON object (or single-element array). Key fields:
 |-----------|-------------|---------------|
 | `hwVersion` | Hardware version | `"1A"` |
 | `swVersion` | Firmware version | `"7.3.5.3.2b1"` |
-| `rfMac` | RF MAC address | `"FC:77:7B:12:2B:94"` |
+| `rfMac` | RF MAC address | `"AA:BB:CC:DD:EE:FF"` |
 | `systemUptime` | System uptime | `"02h:30m:05s"` |
 | `wanIp` | WAN IP (often "TODO") | `"TODO"` |
 
@@ -447,7 +447,7 @@ Returns a JSON array. 2 entries observed: 1 active (OPERATE), 1 disabled.
     "Configname": "d11_m_coda56_ultrafastgenlld_c01.cm",
     "ConfignameDisplay": "0",
     "NetworkAccess": "Permitted",
-    "CmIpAddress": "2001:558:4000:b:99d2:25d3:2e5a:c8c3",
+    "CmIpAddress": "2001:db8::1",
     "CmNetMask": "",
     "CmGateway": "",
     "CmIpLeaseDuration": "D: -- H: -- M: -- S: --"
@@ -458,13 +458,12 @@ Returns a JSON array. 2 entries observed: 1 active (OPERATE), 1 disabled.
 
 ### Upstream Channel Summary
 
-The modem has 3 upstream channels across two endpoints:
+The number of upstream channels is ISP-provisioned and can change during tech visits. Originally 2 ATDMA + 1 OFDMA; increased to 4 ATDMA + 1 OFDMA after an Xfinity tech visit in April 2026. Do not hardcode channel counts.
 
-| Channel | Type | Endpoint | Frequency | Power | Modulation |
-|---------|------|----------|-----------|-------|------------|
-| ATDMA Ch 3 | DOCSIS 3.0 SC-QAM | `usinfo.asp` | 29.2 MHz | ~36.8 dBmV | 64QAM |
-| ATDMA Ch 4 | DOCSIS 3.0 SC-QAM | `usinfo.asp` | 35.6 MHz | ~35.0 dBmV | 64QAM |
-| OFDMA 0 | DOCSIS 3.1 | `usofdminfo.asp` | 36.2 MHz | ~46.2 dBmV | 4K FFT |
+| Channel Type | Endpoint | Notes |
+|-------------|----------|-------|
+| DOCSIS 3.0 SC-QAM (ATDMA) | `usinfo.asp` | 64QAM, power ~35–37 dBmV |
+| DOCSIS 3.1 OFDMA | `usofdminfo.asp` | 4K FFT, power ~46 dBmV |
 
 
 ## Troubleshooting
@@ -494,7 +493,7 @@ curl -k -s -o /dev/null -w "%{http_code}" https://192.168.100.1/data/getSysInfo.
 
 **Symptom**: Modem was accessible via `router:8443` but stopped working. The router can still curl the modem directly at `192.168.100.1`, but LAN/container traffic through port 8443 fails.
 
-**Cause**: Merlin firmware periodically restarts its firewall service, which flushes all custom iptables rules. The `firewall-start` and `nat-start` hooks do not reliably re-trigger on all Merlin versions (confirmed on 386.14.2). The `init-start` script only runs on boot — not on firewall restarts.
+**Cause**: Merlin firmware periodically restarts its firewall service, which flushes all custom iptables rules. Known triggers include: Merlin firmware auto-updates, manual router reboots, ISP tech visits (Xfinity technicians may power-cycle or reset the router), and the router's built-in firewall service restarting on its own. The `firewall-start` and `nat-start` hooks do not reliably re-trigger on all Merlin versions (confirmed on 386.14.2). The `init-start` script only runs on boot — not on firewall restarts.
 
 **Fix**: The cron-based watchdog (Step 9) is the reliable solution. Verify it's running:
 
@@ -561,7 +560,7 @@ The smart plug is the better solution for this use case.
 | Management Port | 443 (HTTPS only) |
 | Certificate | Self-signed |
 | Authentication | None for `/data/` endpoints |
-| DOCSIS 3.0 upstream channels | 2 (ATDMA Ch 3, Ch 4) |
+| DOCSIS 3.0 upstream channels | ISP-provisioned (originally 2; increased to 4 after Xfinity tech visit 2026-04) |
 | DOCSIS 3.1 upstream channels | 1 (OFDMA, 44.4 MHz wide) |
 | DOCSIS 3.0 downstream channels | 32 (SC-QAM) |
 | DOCSIS 3.1 downstream channels | 2 (OFDM, 4K FFT) |
@@ -576,5 +575,5 @@ The smart plug is the better solution for this use case.
 - **OS**: Windows with Docker Desktop
 - **Shell**: PowerShell 5.1
 - **Container management**: Portainer CE at `https://localhost:9443`
-- **Docker Compose files**: `C:\Users\theol\SynologyDrive\bin\docker\`
+- **Docker Compose files**: `C:\Users\<username>\SynologyDrive\bin\docker\`
 - **Docker networking**: Containers get IPs in `172.19.0.x` range
