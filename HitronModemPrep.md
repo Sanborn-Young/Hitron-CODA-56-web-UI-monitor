@@ -173,6 +173,8 @@ For OpenWrt, add the rules to `/etc/firewall.user` or use UCI commands. For DD-W
 
 Merlin firmware periodically restarts its firewall service, which flushes all custom iptables rules. The `init-start` and `firewall-start` hooks do not reliably re-apply them. The solution is a cron-based watchdog that checks every 5 minutes and re-applies rules if missing.
 
+> **⚠️ Lesson learned (2026-04-13):** The poller had been silently failing since 2026-03-31 because the `modem-proxy-check.sh` script file was never actually created during initial setup — even though `init-start` registered the cron job referencing it. The watchdog was a no-op for weeks. When an Xfinity tech visit triggered a firewall flush, there was no backstop to restore the rules. **Do not skip creating this file, and verify it exists after setup (see Step 11).**
+
 Create the watchdog script:
 
 ```bash
@@ -224,7 +226,26 @@ This gives three layers of protection:
 3. **`modem-proxy-check.sh` via cron** — checks every 5 minutes, re-applies only if missing (the reliable backstop)
 
 
-### Step 10: Verify After a Router Reboot
+### Step 10: Verify All Four Scripts Exist (Critical Post-Setup Check)
+
+**Do this immediately after initial setup — before walking away.** The cron registration in `init-start` is useless if the script file it references doesn't exist. All four scripts must be present and executable:
+
+```bash
+ls -l /jffs/scripts/init-start /jffs/scripts/firewall-start /jffs/scripts/nat-start /jffs/scripts/modem-proxy-check.sh
+```
+
+Expected: four files, each with `-rwx` permissions. If any are missing, go back and re-run the setup for that script. Specifically watch for `modem-proxy-check.sh` — this was missing for weeks on one production setup (discovered 2026-04-13) because the cron job referenced a script that was never created.
+
+Also confirm the cron job is registered and actually runs the script successfully:
+
+```bash
+cru l                                           # Should show: */5 * * * * /jffs/scripts/modem-proxy-check.sh #modem-proxy#
+sh /jffs/scripts/modem-proxy-check.sh           # Should complete silently (exit 0)
+echo $?                                         # Should print 0
+```
+
+
+### Step 11: Verify After a Router Reboot
 
 After rebooting the router, SSH back in and run:
 
